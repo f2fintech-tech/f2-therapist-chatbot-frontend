@@ -71,6 +71,14 @@ export interface CibilAccount {
   payment_status: string;
   open_date: string;
   is_active: boolean;
+  ownership?: string;
+  tenure_months?: number;
+  end_date?: string;
+  past_due_amount?: number;
+  account_number?: string;
+  amount_past_due?: number;
+  payment_history_profile?: string;
+  date_reported?: string;
 }
 
 export interface CibilReport {
@@ -87,6 +95,17 @@ export interface CibilReport {
   fetched_at: string;
   bsa_analysis?: any;
   bureau?: string;
+  date_of_birth?: string;
+  age?: number | string;
+  gender?: string;
+  address?: string;
+  email?: string;
+  report_number?: string;
+  report_date?: string;
+  report_time?: string;
+  control_version?: string;
+  raw_bureau_json?: any;
+  _raw_bureau_json?: any;
 }
 
 export async function fetchCibilReport(

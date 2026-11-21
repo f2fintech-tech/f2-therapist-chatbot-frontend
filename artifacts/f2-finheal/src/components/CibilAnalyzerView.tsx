@@ -41,6 +41,7 @@ import {
   ResponsiveContainer
 } from "recharts";
 import { fetchCibilReport, getStoredCibilReport, CibilReport, CibilAccount, getBureauPdfDownloadUrl, downloadBureauPdf } from "../services/cibil";
+import { ExperianBureauPdfTemplate } from "./cibil/ExperianBureauPdfTemplate";
 import { getStoredAuthSession } from "../utils/authSession";
 import { isExemptRole, isReportFresh, getNextAvailableFetchDate, inlineCrossOriginStylesheets } from "../utils/cibilUtils";
 import { useToast } from "@/hooks/use-toast";
@@ -124,11 +125,14 @@ export default function CibilAnalyzerView({
   const [isFetching, setIsFetching] = useState<boolean>(false);
   const [isGeneratingCAM, setIsGeneratingCAM] = useState<boolean>(false);
   const [isGeneratingPDF, setIsGeneratingPDF] = useState<boolean>(false);
+  const [isGeneratingAnalysisPDF, setIsGeneratingAnalysisPDF] = useState<boolean>(false);
+  const [isGeneratingBureauPDF, setIsGeneratingBureauPDF] = useState<boolean>(false);
 
   // Form inputs
   const [formName, setFormName] = useState<string>("");
   const [formPhone, setFormPhone] = useState<string>("");
   const [formPan, setFormPan] = useState<string>("");
+  const [formBureau, setFormBureau] = useState<"cibil" | "experian">("cibil");
 
   // Sub-calculator tab state
   const [activeTab, setActiveTab] = useState<"report" | "emi" | "eligibility" | "compare" | "prepayment">("report");
@@ -496,12 +500,12 @@ export default function CibilAnalyzerView({
     setIsFetching(true);
     setReport(null);
     try {
-      const result = await fetchCibilReport(userId, formName, formPhone, formPan.toUpperCase());
+      const result = await fetchCibilReport(userId, formName, formPhone, formPan.toUpperCase(), formBureau);
       setReport(result);
       setStoredReport(result);
       toast({
         title: "Report Retrieved!",
-        description: `Successfully fetched credit report. CIBIL Score: ${result.score}`,
+        description: `Successfully fetched credit report. ${(result.bureau || formBureau).toUpperCase()} Score: ${result.score}`,
         variant: "default"
       });
       // Trigger update event to notify wellness score sidebar
@@ -570,8 +574,9 @@ export default function CibilAnalyzerView({
     }
   };
 
-  const handleDownloadPDF = async () => {
+  const handleDownloadAnalysisPDF = async () => {
     if (!report) return;
+    setIsGeneratingAnalysisPDF(true);
     setIsGeneratingPDF(true);
 
     let clone: HTMLElement | null = null;
@@ -750,8 +755,155 @@ export default function CibilAnalyzerView({
       if (clone && clone.parentNode) {
         document.body.removeChild(clone);
       }
+      setIsGeneratingAnalysisPDF(false);
       setIsGeneratingPDF(false);
     }
+  };
+
+  const handleDownloadPDF = handleDownloadAnalysisPDF;
+
+  const handleDownloadExperianPDF = async () => {
+    if (!report) {
+      toast({ title: "Report Not Ready", description: "Please fetch the credit report first.", variant: "destructive" });
+      return;
+    }
+    setIsGeneratingBureauPDF(true);
+    let container: HTMLDivElement | null = null;
+    let root: import("react-dom/client").Root | null = null;
+    try {
+      const html2canvas = (await import("html2canvas-pro")).default;
+      const { jsPDF } = await import("jspdf");
+      const { createRoot } = await import("react-dom/client");
+
+      container = document.createElement("div");
+      container.style.cssText = "position:fixed;left:-9999px;top:0;width:794px;background:white;z-index:-9999;overflow:visible;";
+      document.body.appendChild(container);
+
+      root = createRoot(container);
+      root.render(
+        React.createElement(ExperianBureauPdfTemplate, { report })
+      );
+
+      // Wait for React to finish rendering all pages
+      await new Promise(resolve => setTimeout(resolve, 250));
+
+      const pageElements = Array.from(container.querySelectorAll(".experian-pdf-page")) as HTMLElement[];
+      if (pageElements.length === 0) {
+        throw new Error("Template rendered but no pages found. Please try again.");
+      }
+
+      const pdf = new jsPDF({
+        orientation: "portrait",
+        unit: "mm",
+        format: "a4",
+        compress: true,
+      });
+      const pdfWidth = pdf.internal.pageSize.getWidth();
+      const pdfHeight = pdf.internal.pageSize.getHeight();
+
+      for (let i = 0; i < pageElements.length; i++) {
+        if (i > 0) pdf.addPage();
+        const pageCanvas = await html2canvas(pageElements[i], {
+          scale: 1.5,
+          useCORS: true,
+          logging: false,
+          allowTaint: true,
+          backgroundColor: "#ffffff",
+          width: 794,
+          height: 1123,
+        });
+        const pageImgData = pageCanvas.toDataURL("image/jpeg", 0.88);
+        pdf.addImage(pageImgData, "JPEG", 0, 0, pdfWidth, pdfHeight, undefined, "FAST");
+      }
+
+      const cleanName = (report.name || "User").replace(/\s+/g, "_").replace(/[^a-zA-Z0-9_]/g, "");
+      const fileName = `Experian_Credit_Report_${cleanName}.pdf`;
+      pdf.save(fileName);
+
+      toast({
+        title: "✅ Experian Report Downloaded",
+        description: `Downloaded ${fileName} (${pageElements.length} pages)`,
+        variant: "default",
+      });
+    } catch (err: any) {
+      console.error("Error generating Experian PDF:", err);
+      toast({
+        title: "Download Failed",
+        description: err.message || "Failed to generate Experian PDF report.",
+        variant: "destructive",
+      });
+    } finally {
+      if (root) {
+        try {
+          root.unmount();
+        } catch (_) {}
+      }
+      if (container && container.parentNode) {
+        container.parentNode.removeChild(container);
+      }
+      setIsGeneratingBureauPDF(false);
+    }
+  };
+
+  const handleDownloadBureauReport = async (e?: React.MouseEvent) => {
+    if (e && typeof e.preventDefault === "function") {
+      e.preventDefault();
+    }
+    if (!report) return;
+
+    const bureau = (report.bureau || formBureau || "cibil").toLowerCase();
+
+    // 1. If bureau is Experian
+    if (bureau === "experian") {
+      const isDirectPdf = report.pdf_url && (report.pdf_url.toLowerCase().split("?")[0].endsWith(".pdf") || report.pdf_url.includes(".pdf?"));
+      if (isDirectPdf) {
+        setIsGeneratingBureauPDF(true);
+        try {
+          const cleanName = (report.name || "User").replace(/\s+/g, "_").replace(/[^a-zA-Z0-9_]/g, "");
+          await downloadBureauPdf(report.pdf_url, `Experian_Credit_Report_${cleanName}.pdf`);
+          toast({
+            title: "Download Complete",
+            description: "Experian PDF report has been downloaded.",
+            variant: "default",
+          });
+        } catch (err: any) {
+          await handleDownloadExperianPDF();
+        } finally {
+          setIsGeneratingBureauPDF(false);
+        }
+        return;
+      }
+      // If no direct PDF URL from Experian, render official ExperianBureauPdfTemplate
+      await handleDownloadExperianPDF();
+      return;
+    }
+
+    // 2. If bureau is CIBIL
+    if (report.pdf_url) {
+      const isDirectPdf = report.pdf_url.toLowerCase().split("?")[0].endsWith(".pdf") || report.pdf_url.includes(".pdf?");
+      if (isDirectPdf) {
+        setIsGeneratingBureauPDF(true);
+        try {
+          const cleanName = (report.name || "User").replace(/\s+/g, "_").replace(/[^a-zA-Z0-9_]/g, "");
+          await downloadBureauPdf(report.pdf_url, `CIBIL_Report_${cleanName}.pdf`);
+          toast({
+            title: "Download Complete",
+            description: "CIBIL PDF report has been downloaded.",
+            variant: "default",
+          });
+        } catch (err: any) {
+          window.open(report.pdf_url, "_blank", "noopener,noreferrer");
+        } finally {
+          setIsGeneratingBureauPDF(false);
+        }
+      } else {
+        window.open(report.pdf_url, "_blank", "noopener,noreferrer");
+      }
+      return;
+    }
+
+    // Fallback: If no direct CIBIL PDF URL provided by bureau API, generate analysis PDF
+    await handleDownloadAnalysisPDF();
   };
 
   // Score Band Color Helper
@@ -1042,12 +1194,12 @@ export default function CibilAnalyzerView({
         {report && (
           <div className="shrink-0 cibil-print-hide">
             <button
-              onClick={handleDownloadPDF}
-              disabled={isGeneratingPDF}
+              onClick={handleDownloadAnalysisPDF}
+              disabled={isGeneratingAnalysisPDF}
               className="flex items-center gap-[6px] bg-primary hover:bg-opacity-95 text-white px-[16px] py-[8px] rounded-[12px] text-[12px] font-bold shadow-sm transition-all cursor-pointer hover:scale-[1.02] active:scale-[0.98] border-none bg-none disabled:opacity-60 disabled:cursor-not-allowed"
             >
               <FileText className="w-[14px] h-[14px]" />
-              <span>{isGeneratingPDF ? "Downloading..." : "Download Analysis"}</span>
+              <span>{isGeneratingAnalysisPDF ? "Downloading..." : "Download Analysis"}</span>
             </button>
           </div>
         )}
@@ -1094,7 +1246,7 @@ export default function CibilAnalyzerView({
                   <div className="mx-auto w-[44px] h-[44px] rounded-full bg-primary/10 flex items-center justify-center text-primary mb-[10px]">
                     <Lock className="w-[20px] h-[20px]" />
                   </div>
-                  <h2 className="text-[18px] font-bold text-gray-800">Check Your Official CIBIL Score</h2>
+                  <h2 className="text-[18px] font-bold text-gray-800">Check Your Official {formBureau === "experian" ? "Experian" : "CIBIL"} Score</h2>
                   <p className="text-[13px] text-gray-500 mt-[4px]">Retrieve your actual credit report securely from the bureau.</p>
                 </div>
 
@@ -1106,7 +1258,7 @@ export default function CibilAnalyzerView({
                     </div>
                     <div className="text-center">
                       <p className="text-[14px] font-bold text-gray-700">Verifying Identity & PAN...</p>
-                      <p className="text-[12px] text-gray-400 mt-[2px] animate-pulse">Retrieving encrypted credit data from CIBIL bureau</p>
+                      <p className="text-[12px] text-gray-400 mt-[2px] animate-pulse">Retrieving encrypted credit data from {formBureau.toUpperCase()} bureau</p>
                     </div>
                   </div>
                 ) : (
@@ -1165,7 +1317,7 @@ export default function CibilAnalyzerView({
                           </div>
                         </div>
                         <div>
-                          <label className="text-[12px] font-bold text-gray-700 uppercase block mb-[6px]">PAN Card Number</label>
+                          <label className="text-[12px] font-bold text-gray-700 uppercase block mb-[6px]">PAN Card Number <span className="text-rose-500">*</span></label>
                           <div className="relative">
                             <FileText className="absolute left-[12px] top-[10px] w-[16px] h-[16px] text-gray-400" />
                             <Tooltip>
@@ -1184,10 +1336,38 @@ export default function CibilAnalyzerView({
                                 sideOffset={10}
                                 className="rounded-[12px] border border-gray-200 bg-white px-[10px] py-[6px] text-[11px] font-medium text-gray-700 shadow-[0_12px_30px_rgba(17,24,39,0.12)] animate-in fade-in-0 zoom-in-95"
                               >
-                                Please fill out this field
+                                PAN Card is mandatory
                               </TooltipContent>
                             </Tooltip>
                           </div>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-col mb-[6px]">
+                        <label className="text-[12px] font-bold text-gray-700 uppercase block mb-[6px]">Select Credit Bureau</label>
+                        <div className="flex gap-[8px]">
+                          <button
+                            type="button"
+                            onClick={() => setFormBureau("cibil")}
+                            className={`flex-1 py-[8px] rounded-[10px] text-[13px] font-bold border transition-all cursor-pointer ${
+                              formBureau === "cibil"
+                                ? "bg-primary text-white border-primary shadow-sm"
+                                : "bg-gray-50 border-gray-200 text-gray-600 hover:bg-gray-100"
+                            }`}
+                          >
+                            CIBIL
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setFormBureau("experian")}
+                            className={`flex-1 py-[8px] rounded-[10px] text-[13px] font-bold border transition-all cursor-pointer ${
+                              formBureau === "experian"
+                                ? "bg-primary text-white border-primary shadow-sm"
+                                : "bg-gray-50 border-gray-200 text-gray-600 hover:bg-gray-100"
+                            }`}
+                          >
+                            Experian
+                          </button>
                         </div>
                       </div>
 
@@ -1915,34 +2095,21 @@ export default function CibilAnalyzerView({
                 <p className="text-[11px] text-gray-400 mt-[12px]">PAN: {report.pan} | Phone: {report.phone}</p>
                 <p className="text-[10px] text-gray-400 mt-[2px]">Fetched at {new Date(report.fetched_at).toLocaleDateString()}</p>
                 {/* PDF Download & Official Report Actions */}
-                {report.pdf_url ? (
-                  <a
-                    href={
-                      report.pdf_url.toLowerCase().split("?")[0].endsWith(".pdf") || report.pdf_url.includes(".pdf?")
-                        ? getBureauPdfDownloadUrl(report.pdf_url, `${report.name.replace(/[^a-zA-Z0-9_]/g, "_")}_${(report.bureau || "CIBIL").toUpperCase()}_Report.pdf`)
-                        : report.pdf_url
-                    }
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="mt-[14px] flex items-center justify-center gap-[6px] bg-emerald-500 hover:bg-emerald-600 text-white text-[12px] font-bold px-[16px] py-[8px] rounded-[10px] shadow-sm transition-all cursor-pointer w-full cibil-print-hide no-underline"
-                  >
-                    <FileText className="w-[14px] h-[14px]" />
-                    <span>
-                      {report.pdf_url.toLowerCase().split("?")[0].endsWith(".pdf") || report.pdf_url.includes(".pdf?")
-                        ? "Download PDF Report"
-                        : "Download Official CIBIL Report ↗"}
-                    </span>
-                  </a>
-                ) : (
-                  <button
-                    onClick={handleDownloadPDF}
-                    disabled={isGeneratingPDF}
-                    className="mt-[14px] flex items-center justify-center gap-[6px] bg-emerald-500 hover:bg-emerald-600 text-white text-[12px] font-bold px-[16px] py-[8px] rounded-[10px] shadow-sm transition-all cursor-pointer w-full disabled:opacity-60 disabled:cursor-not-allowed border-none cibil-print-hide"
-                  >
-                    <FileText className="w-[14px] h-[14px]" />
-                    <span>{isGeneratingPDF ? "Downloading PDF..." : "Download PDF Report"}</span>
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={handleDownloadBureauReport}
+                  disabled={isGeneratingBureauPDF}
+                  className="mt-[14px] flex items-center justify-center gap-[6px] bg-emerald-500 hover:bg-emerald-600 text-white text-[12px] font-bold px-[16px] py-[8px] rounded-[10px] shadow-sm transition-all cursor-pointer w-full disabled:opacity-60 disabled:cursor-not-allowed border-none cibil-print-hide"
+                >
+                  <FileText className="w-[14px] h-[14px]" />
+                  <span>
+                    {isGeneratingBureauPDF
+                      ? ((report.bureau || formBureau || "").toLowerCase() === "experian" ? "Generating Official PDF..." : "Downloading PDF...")
+                      : (report.pdf_url && !report.pdf_url.toLowerCase().split("?")[0].endsWith(".pdf") && !report.pdf_url.includes(".pdf?") && (report.bureau || "").toLowerCase() !== "experian"
+                        ? "View Official CIBIL Report ↗"
+                        : "Download PDF Report")}
+                  </span>
+                </button>
 
                 {!bsaVerified && (
                   <div className="mt-2.5 w-full relative cibil-print-hide">

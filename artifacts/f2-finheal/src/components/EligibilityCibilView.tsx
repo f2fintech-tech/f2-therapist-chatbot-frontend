@@ -38,6 +38,7 @@ import { BarChart, Bar, LineChart, Line, AreaChart, Area, XAxis, YAxis, Cartesia
 import FactorCard from "./cibil/FactorCard";
 import LenderOfferCard from "./cibil/LenderOfferCard";
 import { LenderLogo } from "./cibil/LenderLogo";
+import { ExperianBureauPdfTemplate } from "./cibil/ExperianBureauPdfTemplate";
 import type { LenderProduct } from "./LoanCalculatorView";
 const LendersTab = lazy(() => import("./admin/LendersTab"));
 
@@ -318,6 +319,8 @@ export default function EligibilityCibilView({
   const [cibilLoading, setCibilLoading] = useState<boolean>(true);
   const [cibilFetching, setCibilFetching] = useState<boolean>(false);
   const [isGeneratingCAM, setIsGeneratingCAM] = useState<boolean>(false);
+  const [isGeneratingExperianPDF, setIsGeneratingExperianPDF] = useState<boolean>(false);
+  const experianPdfTemplateRef = React.useRef<HTMLDivElement>(null);
 
 
   const [cibilError, setCibilError] = useState<string | null>(null);
@@ -1144,6 +1147,87 @@ export default function EligibilityCibilView({
     }
   };
 
+  const handleDownloadExperianPDF = async () => {
+    if (!cibilReport) {
+      toast({ title: "Report Not Ready", description: "Please fetch the credit report first.", variant: "destructive" });
+      return;
+    }
+    setIsGeneratingExperianPDF(true);
+    let container: HTMLDivElement | null = null;
+    let root: import("react-dom/client").Root | null = null;
+    try {
+      const html2canvas = (await import("html2canvas-pro")).default;
+      const { jsPDF } = await import("jspdf");
+      const { createRoot } = await import("react-dom/client");
+
+      // Dynamically mount the template — no hidden ref dependency
+      container = document.createElement("div");
+      container.style.cssText = "position:fixed;left:-9999px;top:0;width:794px;background:white;z-index:-9999;overflow:visible;";
+      document.body.appendChild(container);
+
+      root = createRoot(container);
+      root.render(
+        React.createElement(ExperianBureauPdfTemplate, { report: cibilReport })
+      );
+
+      // Wait for React to finish rendering all pages
+      await new Promise(resolve => setTimeout(resolve, 250));
+
+      const pageElements = Array.from(container.querySelectorAll(".experian-pdf-page")) as HTMLElement[];
+      if (pageElements.length === 0) {
+        throw new Error("Template rendered but no pages found. Please try again.");
+      }
+
+      const pdf = new jsPDF({
+        orientation: "portrait",
+        unit: "mm",
+        format: "a4",
+        compress: true,
+      });
+      const pdfWidth = pdf.internal.pageSize.getWidth();
+      const pdfHeight = pdf.internal.pageSize.getHeight();
+
+      for (let i = 0; i < pageElements.length; i++) {
+        if (i > 0) pdf.addPage();
+        const pageCanvas = await html2canvas(pageElements[i], {
+          scale: 1.5,
+          useCORS: true,
+          logging: false,
+          allowTaint: true,
+          backgroundColor: "#ffffff",
+          width: 794,
+          height: 1123,
+        });
+        const pageImgData = pageCanvas.toDataURL("image/jpeg", 0.88);
+        pdf.addImage(pageImgData, "JPEG", 0, 0, pdfWidth, pdfHeight, undefined, "FAST");
+      }
+
+      const cleanName = (cibilReport?.name || "Client").replace(/[^a-zA-Z0-9_]/g, "_");
+      const fileName = `Experian_Credit_Report_${cleanName}.pdf`;
+      pdf.save(fileName);
+
+      toast({
+        title: "✅ Experian Report Downloaded",
+        description: `Saved as ${fileName}`,
+      });
+    } catch (err: any) {
+      console.error("Error generating Experian PDF:", err);
+      toast({
+        title: "Download Failed",
+        description: err.message || "Failed to generate Experian PDF report.",
+        variant: "destructive"
+      });
+    } finally {
+      if (root) {
+        try { root.unmount(); } catch (_) { /* ignore */ }
+      }
+      if (container && document.body.contains(container)) {
+        document.body.removeChild(container);
+      }
+      setIsGeneratingExperianPDF(false);
+    }
+  };
+
   // Fetch User's Consolidated Profile & Stored Reports
   useEffect(() => {
     async function init() {
@@ -1419,46 +1503,29 @@ export default function EligibilityCibilView({
       return;
     }
 
-    // For Experian: validate first + last name separately
-    if (cibilBureau === "experian") {
-      if (!cibilFirstName.trim()) {
-        toast({ title: "First Name Required", description: "Please enter your first name.", variant: "destructive" });
-        return;
-      }
-      if (!cibilLastName.trim()) {
-        toast({ title: "Last Name Required", description: "Please enter your last name.", variant: "destructive" });
-        return;
-      }
-    } else {
-      if (!cibilName.trim()) {
-        toast({
-          title: cibilReportType === "company" ? "Company Name Required" : "Name Required",
-          description: cibilReportType === "company" ? "Please enter company name." : "Please enter your name.",
-          variant: "destructive"
-        });
-        return;
-      }
+    if (!cibilName.trim()) {
+      toast({
+        title: cibilReportType === "company" ? "Company Name Required" : "Name Required",
+        description: cibilReportType === "company" ? "Please enter company name." : "Please enter your name.",
+        variant: "destructive"
+      });
+      return;
     }
 
     if (cibilPhone.replace(/\D/g, "").length < 10) {
       toast({ title: "Invalid Phone", description: "Please enter a valid 10-digit number.", variant: "destructive" });
       return;
     }
-    if (cibilBureau !== "experian") {
-      if (!/^[A-Z]{5}[0-9]{4}[A-Z]{1}$/i.test(cibilPan.trim())) {
-        toast({
-          title: cibilReportType === "company" ? "Invalid Company PAN" : "Invalid PAN",
-          description: "Standard PAN card format is ABCDE1234F.",
-          variant: "destructive"
-        });
-        return;
-      }
+
+    // PAN Card is mandatory for both CIBIL and Experian
+    if (!/^[A-Z]{5}[0-9]{4}[A-Z]{1}$/i.test(cibilPan.trim())) {
+      toast({
+        title: cibilReportType === "company" ? "Invalid Company PAN" : "PAN Card Required",
+        description: "PAN Card is mandatory. Standard format is ABCDE1234F.",
+        variant: "destructive"
+      });
+      return;
     }
-    
-    // For Experian, combine first + last name; backend will split them
-    const effectiveName = cibilBureau === "experian"
-      ? `${cibilFirstName.trim()} ${cibilLastName.trim()}`.trim()
-      : cibilName;
 
     setCibilFetching(true);
     setCibilError(null);
@@ -1466,9 +1533,9 @@ export default function EligibilityCibilView({
     try {
       const result = await fetchCibilReport(
         userId, 
-        effectiveName, 
+        cibilName.trim(), 
         cibilPhone, 
-        cibilBureau === "experian" ? undefined : cibilPan.toUpperCase(), 
+        cibilPan.toUpperCase(), 
         cibilBureau, 
         cibilReportType,
         selectedEmployeeId || undefined
@@ -2610,87 +2677,37 @@ export default function EligibilityCibilView({
                         </div>
                       )}
                       <form onSubmit={handleFetchCibilReport} className="space-y-4">
-                        {/* Experian: separate First + Last Name fields */}
-                        {cibilBureau === "experian" ? (
-                          <div className="grid grid-cols-2 gap-3">
-                            <div className="flex flex-col">
-                              <label className="text-[12px] font-bold text-gray-700 uppercase mb-1.5">First Name</label>
-                              <div className="relative">
-                                <UserIcon className="absolute left-3 top-2.5 w-4 h-4 text-gray-400" />
-                                <Tooltip>
-                                  <TooltipTrigger asChild>
-                                    <input
-                                      type="text"
-                                      required
-                                      disabled={cibilFetching || Boolean(quotaStats?.limit_reached)}
-                                      title=""
-                                      value={cibilFirstName}
-                                      onChange={(e) => setCibilFirstName(e.target.value)}
-                                      placeholder="e.g. Rahul"
-                                      className="w-full pl-9 pr-3 py-2 bg-gray-50 border border-gray-200 rounded-[10px] text-[13px] font-semibold focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary disabled:opacity-60 disabled:cursor-not-allowed"
-                                    />
-                                  </TooltipTrigger>
-                                  <TooltipContent className="bg-white text-gray-700 border border-gray-200 shadow-sm font-medium">
-                                    Please fill out this field.
-                                  </TooltipContent>
-                                </Tooltip>
-                              </div>
-                            </div>
-                            <div className="flex flex-col">
-                              <label className="text-[12px] font-bold text-gray-700 uppercase mb-1.5">Last Name</label>
-                              <div className="relative">
-                                <UserIcon className="absolute left-3 top-2.5 w-4 h-4 text-gray-400" />
-                                <Tooltip>
-                                  <TooltipTrigger asChild>
-                                    <input
-                                      type="text"
-                                      required
-                                      disabled={cibilFetching || Boolean(quotaStats?.limit_reached)}
-                                      title=""
-                                      value={cibilLastName}
-                                      onChange={(e) => setCibilLastName(e.target.value)}
-                                      placeholder="e.g. Sharma"
-                                      className="w-full pl-9 pr-3 py-2 bg-gray-50 border border-gray-200 rounded-[10px] text-[13px] font-semibold focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary disabled:opacity-60 disabled:cursor-not-allowed"
-                                    />
-                                  </TooltipTrigger>
-                                  <TooltipContent className="bg-white text-gray-700 border border-gray-200 shadow-sm font-medium">
-                                    Please fill out this field.
-                                  </TooltipContent>
-                                </Tooltip>
-                              </div>
-                            </div>
+                        <div className="flex flex-col">
+                          <label className="text-[12px] font-bold text-gray-700 uppercase mb-1.5">
+                            {cibilReportType === "company" ? "Company Registered Name (As on PAN)" : "Full Name (As on PAN)"}
+                          </label>
+                          <div className="relative">
+                            <UserIcon className="absolute left-3 top-2.5 w-4 h-4 text-gray-400" />
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <input
+                                  type="text"
+                                  required
+                                  disabled={cibilFetching || Boolean(quotaStats?.limit_reached)}
+                                  title=""
+                                  value={cibilName}
+                                  onChange={(e) => setCibilName(e.target.value)}
+                                  placeholder={cibilReportType === "company" ? "e.g. F2 Fintech Private Limited" : "e.g. Rahul Sharma"}
+                                  className="w-full pl-9 pr-3 py-2 bg-gray-50 border border-gray-200 rounded-[10px] text-[13px] font-semibold focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary disabled:opacity-60 disabled:cursor-not-allowed"
+                                />
+                              </TooltipTrigger>
+                              <TooltipContent className="bg-white text-gray-700 border border-gray-200 shadow-sm font-medium">
+                                Please fill out this field.
+                              </TooltipContent>
+                            </Tooltip>
                           </div>
-                        ) : (
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-3">
                           <div className="flex flex-col">
                             <label className="text-[12px] font-bold text-gray-700 uppercase mb-1.5">
-                              {cibilReportType === "company" ? "Company Registered Name (As on PAN)" : "Full Name (As on PAN)"}
+                              {cibilReportType === "company" ? "Auth Signatory Mobile Number" : "Mobile Number"}
                             </label>
-                            <div className="relative">
-                              <UserIcon className="absolute left-3 top-2.5 w-4 h-4 text-gray-400" />
-                              <Tooltip>
-                                <TooltipTrigger asChild>
-                                  <input
-                                    type="text"
-                                    required
-                                    disabled={cibilFetching || Boolean(quotaStats?.limit_reached)}
-                                    title=""
-                                    value={cibilName}
-                                    onChange={(e) => setCibilName(e.target.value)}
-                                    placeholder={cibilReportType === "company" ? "e.g. F2 Fintech Private Limited" : "e.g. Rahul Sharma"}
-                                    className="w-full pl-9 pr-3 py-2 bg-gray-50 border border-gray-200 rounded-[10px] text-[13px] font-semibold focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary disabled:opacity-60 disabled:cursor-not-allowed"
-                                  />
-                                </TooltipTrigger>
-                                <TooltipContent className="bg-white text-gray-700 border border-gray-200 shadow-sm font-medium">
-                                  Please fill out this field.
-                                </TooltipContent>
-                              </Tooltip>
-                            </div>
-                          </div>
-                        )}
-
-                        {cibilBureau === "experian" ? (
-                          <div className="flex flex-col">
-                            <label className="text-[12px] font-bold text-gray-700 uppercase mb-1.5">Mobile Number</label>
                             <div className="relative">
                               <Phone className="absolute left-3 top-2.5 w-4 h-4 text-gray-400" />
                               <Tooltip>
@@ -2713,61 +2730,32 @@ export default function EligibilityCibilView({
                               </Tooltip>
                             </div>
                           </div>
-                        ) : (
-                          <div className="grid grid-cols-2 gap-3">
-                            <div className="flex flex-col">
-                              <label className="text-[12px] font-bold text-gray-700 uppercase mb-1.5">
-                                {cibilReportType === "company" ? "Auth Signatory Mobile Number" : "Mobile Number"}
-                              </label>
-                              <div className="relative">
-                                <Phone className="absolute left-3 top-2.5 w-4 h-4 text-gray-400" />
-                                <Tooltip>
-                                  <TooltipTrigger asChild>
-                                    <input
-                                      type="tel"
-                                      required
-                                      disabled={cibilFetching || Boolean(quotaStats?.limit_reached)}
-                                      title=""
-                                      pattern="[0-9]{10}"
-                                      value={cibilPhone}
-                                      onChange={handlePhoneChange}
-                                      placeholder="e.g. 98765XXXXX"
-                                      className="w-full pl-9 pr-3 py-2 bg-gray-50 border border-gray-200 rounded-[10px] text-[13px] font-semibold focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary disabled:opacity-60 disabled:cursor-not-allowed"
-                                    />
-                                  </TooltipTrigger>
-                                  <TooltipContent className="bg-white text-gray-700 border border-gray-200 shadow-sm font-medium">
-                                    Please fill out this field.
-                                  </TooltipContent>
-                                </Tooltip>
-                              </div>
-                            </div>
-                            <div className="flex flex-col">
-                              <label className="text-[12px] font-bold text-gray-700 uppercase mb-1.5">
-                                {cibilReportType === "company" ? "Company PAN Number" : "PAN Card Number"}
-                              </label>
-                              <div className="relative">
-                                <FileText className="absolute left-3 top-2.5 w-4 h-4 text-gray-400" />
-                                <Tooltip>
-                                  <TooltipTrigger asChild>
-                                    <input
-                                      type="text"
-                                      required
-                                      disabled={cibilFetching || Boolean(quotaStats?.limit_reached)}
-                                      title=""
-                                      value={cibilPan}
-                                      onChange={handlePanChange}
-                                      placeholder="e.g. AAAAA1111B"
-                                      className="w-full pl-9 pr-3 py-2 bg-gray-50 border border-gray-200 rounded-[10px] text-[13px] font-semibold focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary uppercase disabled:opacity-60 disabled:cursor-not-allowed"
-                                    />
-                                  </TooltipTrigger>
-                                  <TooltipContent className="bg-white text-gray-700 border border-gray-200 shadow-sm font-medium">
-                                    Please fill out this field.
-                                  </TooltipContent>
-                                </Tooltip>
-                              </div>
+                          <div className="flex flex-col">
+                            <label className="text-[12px] font-bold text-gray-700 uppercase mb-1.5">
+                              {cibilReportType === "company" ? "Company PAN Number" : "PAN Card Number"} <span className="text-rose-500">*</span>
+                            </label>
+                            <div className="relative">
+                              <FileText className="absolute left-3 top-2.5 w-4 h-4 text-gray-400" />
+                              <Tooltip>
+                                <TooltipTrigger asChild>
+                                  <input
+                                    type="text"
+                                    required
+                                    disabled={cibilFetching || Boolean(quotaStats?.limit_reached)}
+                                    title=""
+                                    value={cibilPan}
+                                    onChange={handlePanChange}
+                                    placeholder="e.g. AAAAA1111B"
+                                    className="w-full pl-9 pr-3 py-2 bg-gray-50 border border-gray-200 rounded-[10px] text-[13px] font-semibold focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary uppercase disabled:opacity-60 disabled:cursor-not-allowed"
+                                  />
+                                </TooltipTrigger>
+                                <TooltipContent className="bg-white text-gray-700 border border-gray-200 shadow-sm font-medium">
+                                  PAN Card is mandatory.
+                                </TooltipContent>
+                              </Tooltip>
                             </div>
                           </div>
-                        )}
+                        </div>
 
                         <div className="flex flex-col mb-4 mt-2">
                           <label className="text-[12px] font-bold text-gray-700 uppercase mb-1.5">Select Credit Bureau</label>
@@ -3050,7 +3038,18 @@ export default function EligibilityCibilView({
 
                     <p className="text-[11px] text-gray-400 mt-[12px]">PAN: {cibilReport.pan} | Phone: {cibilReport.phone || 'N/A'}</p>
                     <p className="text-[10px] text-gray-400 mt-[2px]">Fetched at {cibilReport.fetched_at ? new Date(cibilReport.fetched_at).toLocaleDateString() : new Date().toLocaleDateString()}</p>
-                    {cibilReport.pdf_url && (
+                    {/* Download Button */}
+                    {(cibilReport.bureau?.toLowerCase() === "experian" || cibilBureau === "experian") ? (
+                      <button
+                        type="button"
+                        onClick={handleDownloadExperianPDF}
+                        disabled={isGeneratingExperianPDF}
+                        className="mt-[14px] flex items-center justify-center gap-[6px] bg-emerald-500 hover:bg-emerald-600 text-white text-[12px] font-bold px-[16px] py-[8px] rounded-[10px] shadow-sm transition-all cursor-pointer w-full cibil-print-hide disabled:opacity-50"
+                      >
+                        <FileText className="w-[14px] h-[14px]" />
+                        <span>{isGeneratingExperianPDF ? "Generating Official PDF..." : "Download PDF Report"}</span>
+                      </button>
+                    ) : cibilReport.pdf_url ? (
                       <a
                         href={cibilReport.pdf_url.toLowerCase().split("?")[0].endsWith(".pdf")
                           ? getBureauPdfDownloadUrl(cibilReport.pdf_url, `${cibilReport.name.replace(/\s+/g, "").replace(/[^a-zA-Z0-9_]/g, "_")}_${(cibilReport.bureau || cibilBureau || "cibil").toLowerCase()}_report.pdf`)
@@ -3063,7 +3062,7 @@ export default function EligibilityCibilView({
                         <FileText className="w-[14px] h-[14px]" />
                         <span>{cibilReport.pdf_url.toLowerCase().split("?")[0].endsWith(".pdf") ? "Download PDF Report" : "View Official CIBIL Report ↗"}</span>
                       </a>
-                    )}
+                    ) : null}
                     
                     {!cibilReport.bsa_analysis && (
                       <div className="mt-2.5 w-full relative cibil-print-hide">
@@ -4594,7 +4593,7 @@ export default function EligibilityCibilView({
                       className="w-full flex items-center justify-center gap-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-3.5 px-4 rounded-[14px] shadow-sm transition-all text-[13px] disabled:opacity-50 disabled:cursor-not-allowed cibil-print-hide"
                     >
                       <Download className="w-4.5 h-4.5" />
-                      {isGeneratingBSAPDF ? "Generating PDF..." : "Download PDF Report"}
+                      {isGeneratingBSAPDF ? "Generating Report..." : "Download Analysis Report"}
                     </button>
                     
                     {bsaAnalysisData.excel_report_url && (isStaff || isExemptRole(userEmail, storedCibilReport?.name)) && (
@@ -5014,6 +5013,14 @@ export default function EligibilityCibilView({
           setBsaUploading(false);
         }}
       />
+      {/* Hidden Experian Official Multi-page PDF Template */}
+      {cibilReport && (cibilReport.bureau?.toLowerCase() === "experian" || cibilBureau === "experian") && (
+        <div style={{ position: "absolute", left: "-9999px", top: "-9999px" }} aria-hidden="true">
+          <div ref={experianPdfTemplateRef}>
+            <ExperianBureauPdfTemplate report={cibilReport} />
+          </div>
+        </div>
+      )}
     </div>
   );
 }
