@@ -762,7 +762,7 @@ export default function TrackApplicationView({
   };
 
   // Fetch live tickets strictly with applicationSource = 'finheal' and refresh current ticket status
-  const fetchLiveTickets = async () => {
+  const fetchLiveTickets = async (forceRefresh: boolean = false) => {
     setIsLoadingTickets(true);
     try {
       const apiBase = import.meta.env.VITE_API_BASE_URL || "/api/v1";
@@ -772,9 +772,10 @@ export default function TrackApplicationView({
       };
       // If user portal, pass user's email to backend for safety
       const emailParam = (activeRole === "user" && userEmail) ? `&email=${encodeURIComponent(userEmail.trim())}` : "";
-      const res = await fetch(`${apiBase}/loan-applications/tickets?source=finheal${emailParam}&_t=${Date.now()}`, {
+      const refreshParam = forceRefresh ? `&refresh=true&_t=${Date.now()}` : "";
+      const res = await fetch(`${apiBase}/loan-applications/tickets?source=finheal${emailParam}${refreshParam}`, {
         headers,
-        cache: "no-store"
+        ...(forceRefresh ? { cache: "no-store" as RequestCache } : {})
       });
       if (res.ok) {
         const json = await res.json();
@@ -788,13 +789,6 @@ export default function TrackApplicationView({
 
         const mapped = finhealOnly.map(mapOmsTicketToLoanTicket);
         setTickets(mapped);
-
-        // Immediately refresh audit history & comments for active ticket to update progress tracker & timeline
-        const targetId = selectedTicketIdRef.current || (mapped.length > 0 ? mapped[0].ticketId : "");
-        if (targetId) {
-          fetchTicketHistory(targetId);
-          fetchTicketComments(targetId);
-        }
       }
     } catch (e) {
       console.warn("[TrackApplicationView] Could not fetch live FinHeal tickets:", e);
@@ -844,8 +838,10 @@ export default function TrackApplicationView({
   };
 
   useEffect(() => {
-    fetchOmsUsers();
-  }, []);
+    if (activeRole !== "user") {
+      fetchOmsUsers();
+    }
+  }, [activeRole]);
 
   const getCommentAuthorName = (comment: any) => {
     if (comment.user_name && comment.user_name.trim()) {
@@ -1074,7 +1070,7 @@ export default function TrackApplicationView({
   const handleRefreshStatus = async () => {
     setIsRefreshingStatus(true);
     try {
-      await fetchLiveTickets();
+      await fetchLiveTickets(true);
       if (activeTicket?.ticketId) {
         await Promise.all([
           fetchTicketHistory(activeTicket.ticketId),
@@ -1165,7 +1161,7 @@ export default function TrackApplicationView({
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={fetchLiveTickets}
+            onClick={() => fetchLiveTickets(true)}
             disabled={isLoadingTickets}
             title="Refresh Live FinHeal Tickets from OMS"
             className="p-2 text-slate-600 hover:text-slate-900 rounded-xl hover:bg-slate-100 transition-colors cursor-pointer disabled:opacity-50 flex items-center gap-1.5 text-xs font-bold border border-slate-200"
