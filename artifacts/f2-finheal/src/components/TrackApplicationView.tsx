@@ -773,7 +773,7 @@ export default function TrackApplicationView({
       // If user portal, pass user's email to backend for safety
       const emailParam = (activeRole === "user" && userEmail) ? `&email=${encodeURIComponent(userEmail.trim())}` : "";
       const refreshParam = forceRefresh ? `&refresh=true&_t=${Date.now()}` : "";
-      const res = await fetch(`${apiBase}/loan-applications/tickets?source=finheal${emailParam}${refreshParam}`, {
+      const res = await fetch(`${apiBase}/loan-applications/tickets?source=finheal&limit=10${emailParam}${refreshParam}`, {
         headers,
         ...(forceRefresh ? { cache: "no-store" as RequestCache } : {})
       });
