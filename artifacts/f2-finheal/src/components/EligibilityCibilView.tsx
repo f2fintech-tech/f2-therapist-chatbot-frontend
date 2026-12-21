@@ -26,11 +26,11 @@ import {
   Hourglass,
   Search
 } from "lucide-react";
-import { fetchCibilReport, getStoredCibilReport, CibilReport, getBureauPdfDownloadUrl, downloadBureauPdf, checkAdvisorCibilLimit } from "../services/cibil";
+import { fetchCibilReport, getStoredCibilReport, CibilReport, getBureauPdfDownloadUrl, downloadBureauPdf, checkAdvisorCibilLimit, getCibilFetchAccessRoles } from "../services/cibil";
 import { getStoredAuthSession } from "../utils/authSession";
 import { useToast } from "@/hooks/use-toast";
 import PolicyModal from "./PolicyModal";
-import { isExemptRole, isReportFresh, getNextAvailableFetchDate, inlineCrossOriginStylesheets } from "../utils/cibilUtils";
+import { isExemptRole, isReportFresh, getNextAvailableFetchDate, inlineCrossOriginStylesheets, isCreditOpsDepartment, CREDIT_OPS_ONLY_ERROR, formatCibilAccessDeniedMessage, formatFetchedByDisplay, formatFetchedDateTime } from "../utils/cibilUtils";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { fetchAdvisorProfile, fetchAdvisors } from "@/lib/backendAuth";
 import { BsaProgressModal, LogEntry } from "./BsaProgressModal";
@@ -257,25 +257,30 @@ export default function EligibilityCibilView({
   }, [userEmail]);
 
   const [userPermissions, setUserPermissions] = useState<string[]>([]);
+  const [userDepartment, setUserDepartment] = useState<string>("");
+  const [allowedCibilDepartments, setAllowedCibilDepartments] = useState<string[]>(["Credit & Operations"]);
 
   useEffect(() => {
-    const isSuperAdmin = userEmail && ["admin@finheal.com", "admin@f2finheal.com"].includes(userEmail.toLowerCase());
-
     const loadPermissions = async () => {
-      if (isSuperAdmin) {
-        setUserPermissions(["cibil_fetch", "cibil_view", "cibil_view_all", "scheduled_calls", "lenders_edit", "education_edit"]);
-        return;
-      }
-
-       // If userId looks like an Employee ID (not a UUID), fetch fresh from backend
+      const storedSession = getStoredAuthSession();
+      const sessionDept = storedSession?.department || "";
       const isEmployeeId = userId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(userId);
-      if (isEmployeeId) {
+      const empIdToCheck = isEmployeeId ? userId : (storedSession?.userId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(storedSession.userId) ? storedSession.userId : "");
+
+      getCibilFetchAccessRoles()
+        .then((res) => {
+          if (Array.isArray(res?.allowed_departments)) {
+            setAllowedCibilDepartments(res.allowed_departments);
+          }
+        })
+        .catch(() => {});
+
+      if (empIdToCheck) {
         try {
-          // Temporarily use any since the function isn't perfectly mapped in scope without importing
-          // We will restore the import as well
           const { fetchAdvisorProfile } = await import('@/lib/backendAuth');
-          const data = await fetchAdvisorProfile(userId);
+          const data = await fetchAdvisorProfile(empIdToCheck);
           setUserPermissions(data.permissions || []);
+          setUserDepartment(data.department || sessionDept || "");
           return;
         } catch (e) {
           // fall through to localStorage
@@ -283,29 +288,30 @@ export default function EligibilityCibilView({
       }
 
       // Fallback: read from cached session
-      try {
-        const storedSession = localStorage.getItem("finheal-auth-session");
-        if (storedSession) {
-          const parsed = JSON.parse(storedSession);
-          setUserPermissions(parsed?.permissions || []);
-        } else {
-          setUserPermissions([]);
-        }
-      } catch (e) {
-        setUserPermissions([]);
+      setUserDepartment(sessionDept);
+      if (isSuperAdmin) {
+        setUserPermissions(["cibil_view", "cibil_view_all", "scheduled_calls", "lenders_edit", "education_edit"]);
+        return;
       }
+      setUserPermissions(storedSession?.permissions || []);
     };
 
     void loadPermissions();
-    window.addEventListener("finheal:advisors_update", () => void loadPermissions());
-    return () => window.removeEventListener("finheal:advisors_update", () => void loadPermissions());
-  }, [userId, userEmail]);
+    const handleAdvisorsUpdate = () => void loadPermissions();
+    window.addEventListener("finheal:advisors_update", handleAdvisorsUpdate);
+    return () => window.removeEventListener("finheal:advisors_update", handleAdvisorsUpdate);
+  }, [userId, userEmail, isSuperAdmin]);
+
+  const cibilAccessDeniedMessage = useMemo(() => {
+    return formatCibilAccessDeniedMessage(allowedCibilDepartments);
+  }, [allowedCibilDepartments]);
 
   const hasCibilFetchPermission = useMemo(() => {
-    if (isSuperAdmin) return true;
-    if (!isStaff) return true;
+    if (isSuperAdmin) return false;
+    const isEmployeeSession = Boolean(userId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(userId)) || isStaff;
+    if (!isEmployeeSession) return false;
     return userPermissions.includes("cibil_fetch");
-  }, [isStaff, isSuperAdmin, userPermissions]);
+  }, [isSuperAdmin, isStaff, userId, userPermissions]);
 
   const hasCibilViewPermission = useMemo(() => {
     if (isSuperAdmin) return true;
@@ -315,6 +321,7 @@ export default function EligibilityCibilView({
 
   // CIBIL Score States
   const [cibilReport, setCibilReport] = useState<CibilReport | null>(null);
+  const [alreadyFetchedNotice, setAlreadyFetchedNotice] = useState<{ fetchedBy: string; fetchedAt: string; nextAvailable: string } | null>(null);
   const [storedCibilReport, setStoredCibilReport] = useState<CibilReport | null>(null);
   const [cibilLoading, setCibilLoading] = useState<boolean>(true);
   const [cibilFetching, setCibilFetching] = useState<boolean>(false);
@@ -1494,6 +1501,15 @@ export default function EligibilityCibilView({
   const handleFetchCibilReport = async (e: React.FormEvent) => {
     e.preventDefault();
 
+    if (!hasCibilFetchPermission) {
+      toast({
+        title: "Access Denied",
+        description: cibilAccessDeniedMessage || CREDIT_OPS_ONLY_ERROR,
+        variant: "destructive"
+      });
+      return;
+    }
+
     if (quotaStats?.limit_reached) {
       toast({
         title: "Fetch Limit Reached",
@@ -1530,6 +1546,7 @@ export default function EligibilityCibilView({
     setCibilFetching(true);
     setCibilError(null);
     setCibilReport(null);
+    setAlreadyFetchedNotice(null);
     try {
       const result = await fetchCibilReport(
         userId, 
@@ -1544,9 +1561,21 @@ export default function EligibilityCibilView({
       setStoredCibilReport(result);
       setEligCibil(String(result.score));
       setCibilError(null);
-      toast({ title: "Report Retrieved!", description: `${cibilBureau.toUpperCase()} Score: ${result.score}` });
-      window.dispatchEvent(new CustomEvent("finheal:wellness_update"));
-      window.dispatchEvent(new CustomEvent("finheal:cibil_update"));
+
+      if (result.already_fetched) {
+        const fetchedByName = formatFetchedByDisplay(result.fetched_by);
+        const fetchedDateStr = formatFetchedDateTime(result.fetched_at);
+        const nextAvailableStr = getNextAvailableFetchDate(result.fetched_at);
+        setAlreadyFetchedNotice({ fetchedBy: fetchedByName, fetchedAt: fetchedDateStr, nextAvailable: nextAvailableStr });
+        toast({
+          title: "Already Fetched (30-Day Lock)",
+          description: `Previously fetched by ${fetchedByName}${fetchedDateStr ? ` on ${fetchedDateStr}` : ""}. Showing saved report${nextAvailableStr ? ` (next fresh fetch: ${nextAvailableStr})` : ""}.`,
+        });
+      } else {
+        toast({ title: "Report Retrieved!", description: `${cibilBureau.toUpperCase()} Score: ${result.score}` });
+        window.dispatchEvent(new CustomEvent("finheal:wellness_update"));
+        window.dispatchEvent(new CustomEvent("finheal:cibil_update"));
+      }
     } catch (err: any) {
       const errorMsg = err.message || "Failed to fetch score.";
       if (errorMsg.includes("Monthly credit report fetching limit reached") || errorMsg.includes("limit reached")) {
@@ -2551,10 +2580,10 @@ export default function EligibilityCibilView({
                         <h2 className="text-[16px] font-bold text-gray-900">
                           Credit Check Locked
                         </h2>
-                        <p className="text-[11px] text-gray-400 mt-[2px] font-semibold">Access Denied</p>
-                        <div className="my-4 p-4 rounded-[14px] bg-rose-550 border border-rose-100 text-rose-900 text-left" style={{ backgroundColor: "#fef2f2" }}>
-                          <p className="text-[12px] leading-normal text-rose-700 font-medium">
-                            You do not have permission to fetch credit score reports. Please contact your Super Admin to adjust your Role-Based Access controls (RBA).
+                        <p className="text-[11px] text-rose-500 mt-[2px] font-semibold">Access Denied</p>
+                        <div className="my-4 p-4 rounded-[14px] bg-rose-50 border border-rose-100 text-rose-900 text-center">
+                          <p className="text-[13px] leading-normal text-rose-700 font-bold">
+                            {cibilAccessDeniedMessage}
                           </p>
                         </div>
                         {storedCibilReport && (
@@ -2983,6 +3012,17 @@ export default function EligibilityCibilView({
               ) : (
                 // CIBIL Report Dashboard (Retrieved)
                 <>
+                  {alreadyFetchedNotice && (
+                    <div className="mb-4 rounded-[14px] border border-blue-200 bg-blue-50 px-4 py-3 text-blue-900 flex items-center gap-2.5 shadow-xs animate-fade-up">
+                      <Info className="w-4.5 h-4.5 text-blue-600 shrink-0" />
+                      <div className="text-[12.5px] font-medium">
+                        <strong className="font-bold">Already Fetched (30-Day Lock):</strong>{" "}
+                        Previously fetched by <strong>{alreadyFetchedNotice.fetchedBy}</strong>
+                        {alreadyFetchedNotice.fetchedAt ? <> on <strong>{alreadyFetchedNotice.fetchedAt}</strong></> : null}. Showing saved report
+                        {alreadyFetchedNotice.nextAvailable ? <> (next fresh fetch available on <strong>{alreadyFetchedNotice.nextAvailable}</strong>)</> : null}.
+                      </div>
+                    </div>
+                  )}
                   <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 animate-fade-up pb-3">
                   
                   {/* Gauge dial card */}
@@ -2993,13 +3033,15 @@ export default function EligibilityCibilView({
                         const fresh = isReportFresh(cibilReport?.fetched_at);
                         const exempt = isExemptRole(userEmail, cibilReport?.name);
                         
-                        if (fresh && !exempt) {
+                        if (cibilReport?.already_fetched || (fresh && !exempt)) {
                           const nextDate = getNextAvailableFetchDate(cibilReport?.fetched_at);
-                          return (
-                            <span className="text-[9.5px] text-gray-400 bg-gray-100 px-1.5 py-0.5 rounded-[5px] font-semibold font-sans" title={`Next update available on ${nextDate}`}>
-                              Next update: {nextDate}
-                            </span>
-                          );
+                          if (nextDate) {
+                            return (
+                              <span className="text-[9.5px] text-gray-500 bg-gray-100 px-1.5 py-0.5 rounded-[5px] font-semibold font-sans" title={`Next fresh fetch available on ${nextDate}`}>
+                                Next update: {nextDate}
+                              </span>
+                            );
+                          }
                         }
                         return null;
                       })()}
@@ -3037,7 +3079,7 @@ export default function EligibilityCibilView({
                     </div>
 
                     <p className="text-[11px] text-gray-400 mt-[12px]">PAN: {cibilReport.pan} | Phone: {cibilReport.phone || 'N/A'}</p>
-                    <p className="text-[10px] text-gray-400 mt-[2px]">Fetched at {cibilReport.fetched_at ? new Date(cibilReport.fetched_at).toLocaleDateString() : new Date().toLocaleDateString()}</p>
+                    <p className="text-[10px] text-gray-400 mt-[2px]">Fetched at {cibilReport.fetched_at ? formatFetchedDateTime(cibilReport.fetched_at) : formatFetchedDateTime(new Date().toISOString())}</p>
                     {/* Download Button */}
                     {(cibilReport.bureau?.toLowerCase() === "experian" || cibilBureau === "experian") ? (
                       <button

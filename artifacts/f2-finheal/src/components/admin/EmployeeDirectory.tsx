@@ -11,6 +11,10 @@ interface EmployeeDirectoryProps {
   handleDeleteExpert: (id: string) => void;
   onRenameDeptClick: (deptName: string) => void;
   onOpenTrash?: () => void;
+  cibilAllowedDepartments?: string[];
+  cibilRolesSaving?: boolean;
+  onSaveCibilAllowedDepartments?: (depts: string[]) => Promise<void>;
+  onToggleEmployeeCibilFetch?: (emp: Advisor) => Promise<void>;
 }
    
 export default function EmployeeDirectory({
@@ -22,10 +26,19 @@ export default function EmployeeDirectory({
   handleOpenEditExpert,
   handleDeleteExpert,
   onRenameDeptClick,
-  onOpenTrash
+  onOpenTrash,
+  cibilAllowedDepartments = ["Credit & Operations"],
+  cibilRolesSaving = false,
+  onSaveCibilAllowedDepartments,
+  onToggleEmployeeCibilFetch
 }: EmployeeDirectoryProps) {
   const [employeeSearch, setEmployeeSearch] = useState("");
   const [selectedDeptFilter, setSelectedDeptFilter] = useState("all");
+  const [draftAllowedDepts, setDraftAllowedDepts] = useState<string[]>(cibilAllowedDepartments);
+
+  React.useEffect(() => {
+    setDraftAllowedDepts(cibilAllowedDepartments);
+  }, [cibilAllowedDepartments]);
 
   const uniqueDepartments = useMemo(() => {
     return Array.from(new Set(employees.map(e => e.department).filter(Boolean))).sort() as string[];
@@ -110,6 +123,59 @@ export default function EmployeeDirectory({
           </button>
         </div>
       </div>
+
+      {/* Role-Based CIBIL Fetch Access Control */}
+      {onSaveCibilAllowedDepartments && (
+        <div className="border border-indigo-100 bg-[#f7f8ff] rounded-[14px] p-[14px] flex flex-col gap-2.5">
+          <div className="flex items-center justify-between flex-wrap gap-2">
+            <div>
+              <h4 className="text-[12px] font-bold text-indigo-950 flex items-center gap-1.5">
+                🛡️ CIBIL Fetch Role Access Control
+              </h4>
+              <p className="text-[10.5px] text-gray-500 mt-0.5">
+                Select which department roles are allowed to fetch CIBIL / Experian reports. Unchecked roles are restricted.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={cibilRolesSaving}
+              onClick={() => void onSaveCibilAllowedDepartments(draftAllowedDepts)}
+              className="h-[30px] px-[12px] rounded-[8px] bg-primary text-white text-[11px] font-bold hover:opacity-95 disabled:opacity-60 cursor-pointer transition shrink-0"
+            >
+              {cibilRolesSaving ? "Saving..." : "Save Role Access"}
+            </button>
+          </div>
+          <div className="flex items-center gap-2 flex-wrap">
+            {Array.from(new Set(["Credit & Operations", ...uniqueDepartments])).sort().map((dept) => {
+              const isChecked = draftAllowedDepts.some((d) => d.toLowerCase() === dept.toLowerCase());
+              return (
+                <label
+                  key={dept}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[8px] border text-[11px] font-semibold cursor-pointer transition select-none ${
+                    isChecked
+                      ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+                      : "bg-white border-gray-200 text-gray-600 hover:bg-gray-50"
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={isChecked}
+                    onChange={(e) => {
+                      if (e.target.checked) {
+                        setDraftAllowedDepts((prev) => [...prev, dept]);
+                      } else {
+                        setDraftAllowedDepts((prev) => prev.filter((d) => d.toLowerCase() !== dept.toLowerCase()));
+                      }
+                    }}
+                    className="h-3.5 w-3.5 rounded border-gray-300 text-primary focus:ring-primary cursor-pointer"
+                  />
+                  <span>{dept}</span>
+                </label>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {employeesLoading ? (
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-[16px]">
@@ -197,6 +263,16 @@ export default function EmployeeDirectory({
                       {emp.isActive !== false ? 'Active' : 'Deactivated'}
                     </span>
                   </div>
+                  <div className="flex justify-between items-center text-[10.5px]">
+                    <span className="text-gray-400">CIBIL Fetch</span>
+                    <span className={`font-bold px-1.5 py-[1px] rounded-[5px] border ${
+                      emp.permissions?.includes("cibil_fetch")
+                        ? "text-emerald-700 bg-emerald-50 border-emerald-200"
+                        : "text-rose-700 bg-rose-50 border-rose-200"
+                    }`}>
+                      {emp.permissions?.includes("cibil_fetch") ? "Allowed" : "Restricted"}
+                    </span>
+                  </div>
                   {emp.permissions?.includes("cibil_fetch") && (
                     <div className="flex justify-between items-center text-[10.5px]">
                       <span className="text-gray-400">Credit Limit</span>
@@ -221,15 +297,30 @@ export default function EmployeeDirectory({
                    )}
                 </div>
 
-                <div className="mt-[16px] pt-[12px] border-t border-gray-100 flex items-center justify-between">
-                  <button
-                    onClick={() => handleToggleAdvisorRole(emp.f2FintechId || emp.id, emp.isAdvisor || false)}
-                    className={`flex items-center gap-[6px] px-[10px] py-[4px] rounded-[8px] text-[10px] font-bold border transition ${emp.isAdvisor 
-                      ? 'bg-rose-50 border-rose-100 text-rose-700 hover:bg-rose-100' 
-                      : 'bg-primary/5 border-primary/10 text-primary hover:bg-primary/10'}`}
-                  >
-                    {emp.isAdvisor ? "Remove Advisor" : "Make Advisor"}
-                  </button>
+                <div className="mt-[16px] pt-[12px] border-t border-gray-100 flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      onClick={() => handleToggleAdvisorRole(emp.f2FintechId || emp.id, emp.isAdvisor || false)}
+                      className={`flex items-center gap-[6px] px-[10px] py-[4px] rounded-[8px] text-[10px] font-bold border transition cursor-pointer ${emp.isAdvisor 
+                        ? 'bg-rose-50 border-rose-100 text-rose-700 hover:bg-rose-100' 
+                        : 'bg-primary/5 border-primary/10 text-primary hover:bg-primary/10'}`}
+                    >
+                      {emp.isAdvisor ? "Remove Advisor" : "Make Advisor"}
+                    </button>
+                    {onToggleEmployeeCibilFetch && (
+                      <button
+                        onClick={() => void onToggleEmployeeCibilFetch(emp)}
+                        className={`px-[8px] py-[4px] rounded-[8px] text-[10px] font-bold border transition cursor-pointer ${
+                          emp.permissions?.includes("cibil_fetch")
+                            ? "bg-amber-50 border-amber-200 text-amber-800 hover:bg-amber-100"
+                            : "bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100"
+                        }`}
+                        title={emp.permissions?.includes("cibil_fetch") ? "Restrict CIBIL Fetch for this employee" : "Allow CIBIL Fetch for this employee"}
+                      >
+                        {emp.permissions?.includes("cibil_fetch") ? "Restrict CIBIL" : "Allow CIBIL"}
+                      </button>
+                    )}
+                  </div>
 
                   <div className="flex items-center gap-2">
                     <button
