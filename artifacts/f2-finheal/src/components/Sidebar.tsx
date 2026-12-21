@@ -708,9 +708,7 @@ export default function Sidebar({ userId, userProfile, userEmail, sessionId, isO
               {!isUserAdvisor(userEmail) && (
                 <NavBtn icon="🧑‍💼" label="Talk to an Advisor" active={activeNav === "Talk to an Advisor"} onClick={handleOpenAdvisor} />
               )}
-              {hasPermission("cibil_fetch") && (
-                <NavBtn icon="🛡️" label="CIBIL & Bank Statement Analyser" active={activeNav === "CIBIL & Bank Statement Analyser"} onClick={handleOpenEligibilityCibil} />
-              )}
+              <NavBtn icon="🛡️" label="CIBIL & Bank Statement Analyser" active={activeNav === "CIBIL & Bank Statement Analyser"} onClick={handleOpenEligibilityCibil} />
               <NavBtn icon="🎯" label="Check your Eligibility" active={activeNav === "Check your Eligibility"} onClick={handleOpenEligibilityChecker} />
               <NavBtn icon="📝" label="Apply for Loan" active={activeNav === "Apply for Loan"} onClick={handleOpenApplyLoan} />
               <NavBtn

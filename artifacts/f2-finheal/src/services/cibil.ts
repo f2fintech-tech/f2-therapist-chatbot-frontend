@@ -106,6 +106,9 @@ export interface CibilReport {
   control_version?: string;
   raw_bureau_json?: any;
   _raw_bureau_json?: any;
+  already_fetched?: boolean;
+  fetched_by?: string;
+  next_available_at?: string;
 }
 
 export async function fetchCibilReport(
@@ -197,5 +200,100 @@ export async function checkAdvisorCibilLimit(advisorId?: string): Promise<{
     throw new Error(errMsg);
   }
 
+  return response.json();
+}
+
+export async function getCibilFetchAccessRoles(): Promise<{
+  allowed_departments: string[];
+  available_departments: string[];
+}> {
+  const response = await fetch(`${API_BASE_URL}/cibil/fetch-access-roles`, {
+    method: "GET",
+    headers: getHeaders(),
+  });
+  if (!response.ok) {
+    throw new Error("Failed to load CIBIL fetch access roles");
+  }
+  return response.json();
+}
+
+export async function updateCibilFetchAccessRoles(
+  allowedDepartments: string[],
+  requesterId?: string
+): Promise<{ allowed_departments: string[]; updated_advisors: number }> {
+  const response = await fetch(`${API_BASE_URL}/cibil/fetch-access-roles`, {
+    method: "PUT",
+    headers: getHeaders(requesterId),
+    body: JSON.stringify({ allowed_departments: allowedDepartments }),
+  });
+  if (!response.ok) {
+    const errorData = await response.json().catch(() => ({}));
+    throw new Error(errorData.detail || "Failed to update CIBIL fetch role access");
+  }
+  return response.json();
+}
+
+export interface CibilApiLogItem {
+  id: string;
+  report_id?: string | null;
+  bureau: string;
+  report_type: string;
+  pan?: string | null;
+  customer_name?: string | null;
+  phone?: string | null;
+  fetched_by?: string | null;
+  employee_id?: string | null;
+  score?: number | null;
+  status: "success" | "no_record" | "error" | string;
+  source: "real_api" | "cached_30_day" | string;
+  error_detail?: string | null;
+  created_at: string;
+}
+
+export interface CibilApiLogsResponse {
+  summary: {
+    total_real_api: number;
+    cibil_real_api: number;
+    experian_real_api: number;
+    today_real_api: number;
+    month_real_api: number;
+    total_cache_hits: number;
+  };
+  employee_breakdown?: { fetched_by: string; count: number }[];
+  logs: CibilApiLogItem[];
+  total: number;
+  page: number;
+  limit: number;
+}
+
+export async function getCibilApiLogs(params: {
+  page?: number;
+  limit?: number;
+  search?: string;
+  bureau?: string;
+  source?: string;
+  status?: string;
+  start_date?: string;
+  end_date?: string;
+  requesterId?: string;
+}): Promise<CibilApiLogsResponse> {
+  const qp = new URLSearchParams();
+  if (params.page) qp.set("page", String(params.page));
+  if (params.limit) qp.set("limit", String(params.limit));
+  if (params.search) qp.set("search", params.search);
+  if (params.bureau && params.bureau !== "all") qp.set("bureau", params.bureau);
+  if (params.source && params.source !== "all") qp.set("source", params.source);
+  if (params.status && params.status !== "all") qp.set("status", params.status);
+  if (params.start_date) qp.set("start_date", params.start_date);
+  if (params.end_date) qp.set("end_date", params.end_date);
+
+  const response = await fetch(`${API_BASE_URL}/cibil/api-logs?${qp.toString()}`, {
+    method: "GET",
+    headers: getHeaders(params.requesterId),
+  });
+  if (!response.ok) {
+    const errorData = await response.json().catch(() => ({}));
+    throw new Error(errorData.detail || "Failed to fetch CIBIL API logs");
+  }
   return response.json();
 }

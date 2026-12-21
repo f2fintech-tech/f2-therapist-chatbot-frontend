@@ -40,10 +40,10 @@ import {
   Tooltip as RechartsTooltip,
   ResponsiveContainer
 } from "recharts";
-import { fetchCibilReport, getStoredCibilReport, CibilReport, CibilAccount, getBureauPdfDownloadUrl, downloadBureauPdf } from "../services/cibil";
+import { fetchCibilReport, getStoredCibilReport, CibilReport, CibilAccount, getBureauPdfDownloadUrl, downloadBureauPdf, getCibilFetchAccessRoles } from "../services/cibil";
 import { ExperianBureauPdfTemplate } from "./cibil/ExperianBureauPdfTemplate";
 import { getStoredAuthSession } from "../utils/authSession";
-import { isExemptRole, isReportFresh, getNextAvailableFetchDate, inlineCrossOriginStylesheets } from "../utils/cibilUtils";
+import { isExemptRole, isReportFresh, getNextAvailableFetchDate, inlineCrossOriginStylesheets, isCreditOpsDepartment, CREDIT_OPS_ONLY_ERROR, formatCibilAccessDeniedMessage, formatFetchedByDisplay, formatFetchedDateTime } from "../utils/cibilUtils";
 import { useToast } from "@/hooks/use-toast";
 import PolicyModal from "./PolicyModal";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
@@ -117,6 +117,63 @@ export default function CibilAnalyzerView({
   const analyzerRef = React.useRef<HTMLDivElement>(null);
 
   const isEmployeeId = userId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(userId);
+  const [userDepartment, setUserDepartment] = useState<string>("");
+  const [userPermissions, setUserPermissions] = useState<string[]>([]);
+  const [allowedCibilDepartments, setAllowedCibilDepartments] = useState<string[]>(["Credit & Operations"]);
+  const [alreadyFetchedNotice, setAlreadyFetchedNotice] = useState<{ fetchedBy: string; fetchedAt: string; nextAvailable: string } | null>(null);
+
+  useEffect(() => {
+    const loadPermissions = async () => {
+      const storedSession = getStoredAuthSession();
+      const sessionDept = storedSession?.department || "";
+      const empIdToCheck = isEmployeeId
+        ? userId
+        : (storedSession?.userId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(storedSession.userId)
+            ? storedSession.userId
+            : "");
+
+      getCibilFetchAccessRoles()
+        .then((res) => {
+          if (Array.isArray(res?.allowed_departments)) {
+            setAllowedCibilDepartments(res.allowed_departments);
+          }
+        })
+        .catch(() => {});
+
+      if (empIdToCheck) {
+        try {
+          const { fetchAdvisorProfile } = await import("@/lib/backendAuth");
+          const data = await fetchAdvisorProfile(empIdToCheck);
+          setUserDepartment(data.department || sessionDept || "");
+          setUserPermissions(data.permissions || []);
+          return;
+        } catch (e) {
+          // fall through to cached session
+        }
+      }
+
+      setUserDepartment(sessionDept);
+      setUserPermissions(storedSession?.permissions || []);
+    };
+
+    void loadPermissions();
+    const handleAdvisorsUpdate = () => void loadPermissions();
+    window.addEventListener("finheal:advisors_update", handleAdvisorsUpdate);
+    return () => window.removeEventListener("finheal:advisors_update", handleAdvisorsUpdate);
+  }, [userId, isEmployeeId]);
+
+  const cibilAccessDeniedMessage = useMemo(() => {
+    return formatCibilAccessDeniedMessage(allowedCibilDepartments);
+  }, [allowedCibilDepartments]);
+
+  const hasCibilFetchPermission = useMemo(() => {
+    const storedSession = getStoredAuthSession();
+    const isSuperAdmin = userEmail ? ["admin@finheal.com", "admin@f2finheal.com"].includes(userEmail.toLowerCase()) : false;
+    if (isSuperAdmin) return false;
+    const isStaffSession = Boolean(isEmployeeId || storedSession?.isStaff || storedSession?.isAdvisor);
+    if (!isStaffSession) return false;
+    return userPermissions.includes("cibil_fetch");
+  }, [userEmail, isEmployeeId, userPermissions]);
 
   // Core CIBIL Report State
   const [report, setReport] = useState<CibilReport | null>(null);
@@ -483,6 +540,11 @@ export default function CibilAnalyzerView({
   const handleFetchReport = async (e: React.FormEvent) => {
     e.preventDefault();
 
+    if (!hasCibilFetchPermission) {
+      toast({ title: "Access Denied", description: cibilAccessDeniedMessage || CREDIT_OPS_ONLY_ERROR, variant: "destructive" });
+      return;
+    }
+
     // Validations
     if (!formName.trim()) {
       toast({ title: "Name Required", description: "Please enter your full name.", variant: "destructive" });
@@ -499,19 +561,32 @@ export default function CibilAnalyzerView({
 
     setIsFetching(true);
     setReport(null);
+    setAlreadyFetchedNotice(null);
     try {
       const result = await fetchCibilReport(userId, formName, formPhone, formPan.toUpperCase(), formBureau);
       setReport(result);
       setStoredReport(result);
-      toast({
-        title: "Report Retrieved!",
-        description: `Successfully fetched credit report. ${(result.bureau || formBureau).toUpperCase()} Score: ${result.score}`,
-        variant: "default"
-      });
-      // Trigger update event to notify wellness score sidebar
-      const event = new CustomEvent("finheal:wellness_update");
-      window.dispatchEvent(event);
-      window.dispatchEvent(new CustomEvent("finheal:cibil_update"));
+
+      if (result.already_fetched) {
+        const fetchedByName = formatFetchedByDisplay(result.fetched_by);
+        const fetchedDateStr = formatFetchedDateTime(result.fetched_at);
+        const nextAvailableStr = getNextAvailableFetchDate(result.fetched_at);
+        setAlreadyFetchedNotice({ fetchedBy: fetchedByName, fetchedAt: fetchedDateStr, nextAvailable: nextAvailableStr });
+        toast({
+          title: "Already Fetched (30-Day Lock)",
+          description: `Previously fetched by ${fetchedByName}${fetchedDateStr ? ` on ${fetchedDateStr}` : ""}. Showing saved report${nextAvailableStr ? ` (next fresh fetch: ${nextAvailableStr})` : ""}.`,
+        });
+      } else {
+        toast({
+          title: "Report Retrieved!",
+          description: `Successfully fetched credit report. ${(result.bureau || formBureau).toUpperCase()} Score: ${result.score}`,
+          variant: "default"
+        });
+        // Trigger update event to notify wellness score sidebar
+        const event = new CustomEvent("finheal:wellness_update");
+        window.dispatchEvent(event);
+        window.dispatchEvent(new CustomEvent("finheal:cibil_update"));
+      }
     } catch (err: any) {
       toast({
         title: "Fetch Failed",
@@ -1213,7 +1288,29 @@ export default function CibilAnalyzerView({
             {/* Premium top gradient line */}
             <div className="absolute top-0 left-0 right-0 h-[4px] bg-gradient-to-r from-primary via-[#4a5cf0] to-[#6366f1]" />
 
-            {storedReport && isReportFresh(storedReport.fetched_at) && !isExemptRole(userEmail, storedReport.name) ? (
+            {!hasCibilFetchPermission ? (
+              <div className="text-center py-4">
+                <div className="mx-auto w-[44px] h-[44px] rounded-full bg-rose-50 border border-rose-100 flex items-center justify-center text-rose-500 mb-3">
+                  <Lock className="w-[20px] h-[20px]" />
+                </div>
+                <h2 className="text-[18px] font-bold text-gray-800">Credit Check Locked</h2>
+                <p className="text-[11px] text-rose-500 mt-[2px] font-semibold">Access Denied</p>
+                <div className="my-4 p-4 rounded-[14px] bg-rose-50 border border-rose-100 text-rose-900 text-center">
+                  <p className="text-[13px] leading-normal text-rose-700 font-bold">
+                    {cibilAccessDeniedMessage}
+                  </p>
+                </div>
+                {storedReport && (
+                  <button
+                    type="button"
+                    onClick={() => setReport(storedReport)}
+                    className="w-full bg-primary text-white font-bold py-2.5 rounded-[10px] hover:opacity-95 transition-all cursor-pointer shadow-md shadow-primary/10"
+                  >
+                    View Stored Report
+                  </button>
+                )}
+              </div>
+            ) : storedReport && isReportFresh(storedReport.fetched_at) && !isExemptRole(userEmail, storedReport.name) ? (
               <div className="text-center py-4">
                 <div className="mx-auto w-[44px] h-[44px] rounded-full bg-amber-50 flex items-center justify-center text-amber-500 mb-3">
                   <Lock className="w-[20px] h-[20px]" />
@@ -2031,6 +2128,17 @@ export default function CibilAnalyzerView({
         // State B: CIBIL Report Dashboard + Loan Toolkit
         <ErrorBoundary moduleName="CIBIL Analyzer Dashboard" resetKeys={[report?.id, userId]}>
           <div className="space-y-[24px]">
+            {alreadyFetchedNotice && (
+              <div className="rounded-[14px] border border-blue-200 bg-blue-50 px-4 py-3 text-blue-900 flex items-center gap-2.5 shadow-xs">
+                <Info className="w-[18px] h-[18px] text-blue-600 shrink-0" />
+                <div className="text-[12.5px] font-medium">
+                  <strong className="font-bold">Already Fetched (30-Day Lock):</strong>{" "}
+                  Previously fetched by <strong>{alreadyFetchedNotice.fetchedBy}</strong>
+                  {alreadyFetchedNotice.fetchedAt ? <> on <strong>{alreadyFetchedNotice.fetchedAt}</strong></> : null}. Showing saved report
+                  {alreadyFetchedNotice.nextAvailable ? <> (next fresh fetch available on <strong>{alreadyFetchedNotice.nextAvailable}</strong>)</> : null}.
+                </div>
+              </div>
+            )}
             {/* CIBIL Score Summary card */}
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-[20px]">
 
@@ -2042,13 +2150,15 @@ export default function CibilAnalyzerView({
                     const fresh = isReportFresh(report?.fetched_at);
                     const exempt = isExemptRole(userEmail, report?.name);
 
-                    if (fresh && !exempt) {
+                    if (report?.already_fetched || (fresh && !exempt)) {
                       const nextDate = getNextAvailableFetchDate(report?.fetched_at);
-                      return (
-                        <span className="text-[9.5px] text-gray-400 bg-gray-100 px-1.5 py-0.5 rounded-[5px] font-semibold font-sans" title={`Next update available on ${nextDate}`}>
-                          Next update: {nextDate}
-                        </span>
-                      );
+                      if (nextDate) {
+                        return (
+                          <span className="text-[9.5px] text-gray-500 bg-gray-100 px-1.5 py-0.5 rounded-[5px] font-semibold font-sans" title={`Next fresh fetch available on ${nextDate}`}>
+                            Next update: {nextDate}
+                          </span>
+                        );
+                      }
                     }
                     return null;
                   })()}
@@ -2093,7 +2203,7 @@ export default function CibilAnalyzerView({
                 </div>
 
                 <p className="text-[11px] text-gray-400 mt-[12px]">PAN: {report.pan} | Phone: {report.phone}</p>
-                <p className="text-[10px] text-gray-400 mt-[2px]">Fetched at {new Date(report.fetched_at).toLocaleDateString()}</p>
+                <p className="text-[10px] text-gray-400 mt-[2px]">Fetched at {formatFetchedDateTime(report.fetched_at)}</p>
                 {/* PDF Download & Official Report Actions */}
                 <button
                   type="button"

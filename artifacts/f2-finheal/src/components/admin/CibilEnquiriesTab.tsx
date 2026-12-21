@@ -97,7 +97,7 @@ export default function CibilEnquiriesTab({
   const hasActiveFilters = filterDate || filterEndDate || filterRole !== "all" || filterEmployee !== "all" || filterLoanType !== "all" || filterSearch !== "" || filterBureau !== "all";
 
   const departmentEmployees = useMemo(() => {
-    if (!filterRole || filterRole === "all" || filterRole === "Client") return [];
+    if (!filterRole || filterRole === "all" || filterRole === "Client" || filterRole === "System Admin") return [];
     return (employees || []).filter(
       (emp) => (emp.department || "").trim().toLowerCase() === filterRole.trim().toLowerCase()
     );
@@ -272,6 +272,7 @@ export default function CibilEnquiriesTab({
                     >
                       <option value="all">All Enquirers</option>
                       <option value="Client">Users (Leads)</option>
+                      <option value="System Admin">System Admin</option>
                       {allDepartments.map(dept => (
                         <option key={dept} value={dept}>{dept}</option>
                       ))}
@@ -279,7 +280,7 @@ export default function CibilEnquiriesTab({
                   </div>
 
                   {/* Dynamic Employee Filter Selector (Appears when a specific department is chosen in Enquirer) */}
-                  {filterRole !== "all" && filterRole !== "Client" && (
+                  {filterRole !== "all" && filterRole !== "Client" && filterRole !== "System Admin" && (
                     <div className="flex items-center gap-2">
                       <span className="text-[11px] text-gray-500 font-semibold">Employee:</span>
                       <select

@@ -1,8 +1,9 @@
-import { useState, useEffect, useMemo, lazy, Suspense } from "react";
+import { useState, useEffect, useMemo, useRef, lazy, Suspense } from "react";
 import { useRoute, useLocation } from "wouter";
 import { Lock, AlertTriangle, ShieldCheck, Loader2 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { fetchAdminStats, type BackendStats, fetchAdvisors, saveAdvisor, deleteAdvisor, updateAdvisorAvailability, updateAdvisorNextSlot, fetchAllAppointments, uploadAdvisorAvatar, updateAppointmentStatus, rescheduleAppointment, updateAdvisorPassword, isAdvisorSlotActive, generateReferral, listReferrals, type ReferralCode, updateAdvisorRole, signInUser, joinAppointment, updateAdvisorActiveStatus, checkAdvisorCibilLimit, fetchAllTestResults, type AdminTestResult, deleteAdminTestResult, fetchCibilTrash, restoreCibilEnquiry, fetchAdvisorsTrash, restoreAdvisor, deleteAppointment, restoreAppointment, permanentlyDeleteAppointment, fetchAppointmentsTrash, fetchLendersTrash, restoreLender, getDefaultCreditLimitForEmployee, fetchEducationContent, saveEducationItem, updateEducationItem, deleteEducationItem, fetchEducationTrash, restoreEducationItem, permanentlyDeleteEducationItem, syncLocalEducationToBackend, extractYoutubeId, extractShortOrReel } from "@/lib/backendAuth";
+import { getCibilFetchAccessRoles, updateCibilFetchAccessRoles } from "@/services/cibil";
 import { advisorsData, type Advisor, hasSessionEnded } from "@/components/AdvisorPanel";
 import { BarChart, Bar, Cell, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from "recharts";
 
@@ -24,6 +25,7 @@ const AppointmentsTab = lazy(() => import("./admin/AppointmentsTab"));
 const LendersTab = lazy(() => import("./admin/LendersTab"));
 const TrashTab = lazy(() => import("./admin/TrashTab"));
 const CibilEnquiriesTab = lazy(() => import("./admin/CibilEnquiriesTab"));
+const CibilLogsTab = lazy(() => import("./admin/CibilLogsTab"));
 const CibilAnalyzerView = lazy(() => import("./CibilAnalyzerView"));
 
 const AdminTabFallback = () => (
@@ -169,17 +171,17 @@ export default function AdminPortal({ userId, userEmail, onToggleSidebar, onTogg
 
   const [_, setLocation] = useLocation();
 
-  const activeTabUrl = (match && params?.tab && ["experts", "education", "tests", "appointments", "lenders", "cibil-enquiries", "employees", "trash"].includes(params.tab))
-    ? (params.tab as "experts" | "education" | "tests" | "appointments" | "lenders" | "cibil-enquiries" | "employees" | "trash")
+  const activeTabUrl = (match && params?.tab && ["experts", "education", "tests", "appointments", "lenders", "cibil-enquiries", "cibil-logs", "employees", "trash"].includes(params.tab))
+    ? (params.tab as "experts" | "education" | "tests" | "appointments" | "lenders" | "cibil-enquiries" | "cibil-logs" | "employees" | "trash")
     : null;
 
-  const validInitialTab = initialTab && ["experts", "education", "tests", "appointments", "lenders", "cibil-enquiries", "employees", "trash"].includes(initialTab)
-    ? (initialTab as "experts" | "education" | "tests" | "appointments" | "lenders" | "cibil-enquiries" | "employees" | "trash")
+  const validInitialTab = initialTab && ["experts", "education", "tests", "appointments", "lenders", "cibil-enquiries", "cibil-logs", "employees", "trash"].includes(initialTab)
+    ? (initialTab as "experts" | "education" | "tests" | "appointments" | "lenders" | "cibil-enquiries" | "cibil-logs" | "employees" | "trash")
     : null;
 
   const activeTab = activeTabUrl || validInitialTab || "experts";
 
-  const setActiveTab = (newTab: "experts" | "education" | "tests" | "appointments" | "lenders" | "cibil-enquiries" | "employees" | "trash") => {
+  const setActiveTab = (newTab: "experts" | "education" | "tests" | "appointments" | "lenders" | "cibil-enquiries" | "cibil-logs" | "employees" | "trash") => {
     setLocation(isAdmin ? `/admin/${newTab}` : `/advisor-workspace/${newTab}`);
   };
 
@@ -189,6 +191,8 @@ export default function AdminPortal({ userId, userEmail, onToggleSidebar, onTogg
   const [advisorsLoading, setAdvisorsLoading] = useState(false);
   const [employees, setEmployees] = useState<Advisor[]>([]);
   const [employeesLoading, setEmployeesLoading] = useState(false);
+  const [cibilAllowedDepartments, setCibilAllowedDepartments] = useState<string[]>(["Credit & Operations"]);
+  const [cibilRolesSaving, setCibilRolesSaving] = useState(false);
   const [educationContent, setEducationContent] = useState<ContentItem[]>([]);
   const [educationLoading, setEducationLoading] = useState(false);
   const [educationTrash, setEducationTrash] = useState<ContentItem[]>([]);
@@ -655,22 +659,15 @@ export default function AdminPortal({ userId, userEmail, onToggleSidebar, onTogg
   const [viewingCibilReportId, setViewingCibilReportId] = useState<string | null>(null);
   const [viewingCibilReportUserId, setViewingCibilReportUserId] = useState<string | null>(null);
   const [cibilLoading, setCibilLoading] = useState(false);
-  const [filterDate, setFilterDate] = useState<string>("");
-  const [filterEndDate, setFilterEndDate] = useState<string>("");
-  const [filterRole, setFilterRole] = useState<string>("all");
-  const [filterEmployee, setFilterEmployee] = useState<string>("all");
-  const [filterLoanType, setFilterLoanType] = useState<string>("all");
-  const [filterSearch, setFilterSearch] = useState<string>("");
+  const [filterDate, setFilterDateState] = useState<string>("");
+  const [filterEndDate, setFilterEndDateState] = useState<string>("");
+  const [filterRole, setFilterRoleState] = useState<string>("all");
+  const [filterEmployee, setFilterEmployeeState] = useState<string>("all");
+  const [filterLoanType, setFilterLoanTypeState] = useState<string>("all");
+  const [filterSearch, setFilterSearchState] = useState<string>("");
   const [debouncedSearch, setDebouncedSearch] = useState<string>("");
 
-  // 300ms debounce on search input to prevent network request spam on every keystroke
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      setDebouncedSearch(filterSearch);
-    }, 300);
-    return () => clearTimeout(timer);
-  }, [filterSearch]);
-  const [filterBureau, setFilterBureau] = useState<string>("all");
+  const [filterBureau, setFilterBureauState] = useState<string>("all");
 
   const allDepartments = useMemo(() => {
     return Array.from(new Set(employees.map(e => e.department).filter(Boolean))).sort() as string[];
@@ -678,6 +675,24 @@ export default function AdminPortal({ userId, userEmail, onToggleSidebar, onTogg
 
   const [cibilPage, setCibilPage] = useState<number>(1);
   const cibilPageSize = 15;
+  const cibilFetchAbortRef = useRef<AbortController | null>(null);
+
+  const setFilterDate = (val: string) => { setFilterDateState(val); setCibilPage(1); };
+  const setFilterEndDate = (val: string) => { setFilterEndDateState(val); setCibilPage(1); };
+  const setFilterRole = (val: string) => { setFilterRoleState(val); setFilterEmployeeState("all"); setCibilPage(1); };
+  const setFilterEmployee = (val: string) => { setFilterEmployeeState(val); setCibilPage(1); };
+  const setFilterLoanType = (val: string) => { setFilterLoanTypeState(val); setCibilPage(1); };
+  const setFilterSearch = (val: string) => { setFilterSearchState(val); };
+  const setFilterBureau = (val: string) => { setFilterBureauState(val); setCibilPage(1); };
+
+  // 300ms debounce on search input to prevent network request spam on every keystroke
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(filterSearch);
+      setCibilPage(1);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [filterSearch]);
 
   const todayStr = (() => {
     const today = new Date();
@@ -687,26 +702,23 @@ export default function AdminPortal({ userId, userEmail, onToggleSidebar, onTogg
     return `${year}-${month}-${day}`;
   })();
 
-  // Reset page when filters change (handled implicitly by backend if page exceeds total)
-  useEffect(() => {
-    setCibilPage(1);
-  }, [filterDate, filterEndDate, filterRole, filterEmployee, filterLoanType, debouncedSearch, filterBureau]);
-
 
 
 
   const getDateFilterDescription = () => {
+    const formatDisplayDate = (dateStr: string) =>
+      new Date(`${dateStr}T00:00:00`).toLocaleDateString("en-IN", { day: 'numeric', month: 'short', year: 'numeric' });
     if (filterDate && filterEndDate) {
       if (filterDate === filterEndDate) {
-        return `Showing records fetched on ${new Date(filterDate).toLocaleDateString("en-IN", { day: 'numeric', month: 'short', year: 'numeric' })}`;
+        return `Showing records fetched on ${formatDisplayDate(filterDate)}`;
       }
-      return `Showing records fetched between ${new Date(filterDate).toLocaleDateString("en-IN", { day: 'numeric', month: 'short', year: 'numeric' })} and ${new Date(filterEndDate).toLocaleDateString("en-IN", { day: 'numeric', month: 'short', year: 'numeric' })}`;
+      return `Showing records fetched between ${formatDisplayDate(filterDate)} and ${formatDisplayDate(filterEndDate)}`;
     }
     if (filterDate) {
-      return `Showing records fetched on ${new Date(filterDate).toLocaleDateString("en-IN", { day: 'numeric', month: 'short', year: 'numeric' })}`;
+      return `Showing records fetched from ${formatDisplayDate(filterDate)} onwards`;
     }
     if (filterEndDate) {
-      return `Showing records fetched up to ${new Date(filterEndDate).toLocaleDateString("en-IN", { day: 'numeric', month: 'short', year: 'numeric' })}`;
+      return `Showing records fetched up to ${formatDisplayDate(filterEndDate)}`;
     }
     return "Showing all credit score fetches across the platform.";
   };
@@ -740,8 +752,48 @@ export default function AdminPortal({ userId, userEmail, onToggleSidebar, onTogg
     return letter;
   };
 
-  const handleExportExcel = () => {
+  const handleExportExcel = async () => {
     if (cibilEnquiries.length === 0) return;
+
+    let exportRows = cibilEnquiries;
+    if (cibilTotal > cibilEnquiries.length) {
+      try {
+        const apiBase = import.meta.env.VITE_API_BASE_URL || "/api/v1";
+        const configuredApiKey = import.meta.env.VITE_API_KEY?.trim();
+        const headers: Record<string, string> = { "Content-Type": "application/json" };
+        if (configuredApiKey) {
+          headers["Authorization"] = `Bearer ${configuredApiKey}`;
+          headers["X-API-Key"] = configuredApiKey;
+        }
+        if (userId) headers["X-Requester-ID"] = userId;
+
+        const allFetched: any[] = [];
+        const batchSize = 100;
+        const totalBatches = Math.ceil(cibilTotal / batchSize);
+        for (let p = 1; p <= totalBatches; p++) {
+          const qp = new URLSearchParams({ page: p.toString(), limit: batchSize.toString() });
+          if (debouncedSearch) qp.append("search", debouncedSearch);
+          if (filterRole !== "all") qp.append("role", filterRole);
+          if (filterEmployee !== "all" && filterEmployee.trim() !== "") qp.append("employee_id", filterEmployee);
+          if (filterLoanType !== "all") qp.append("loan_type", filterLoanType);
+          if (filterBureau !== "all") qp.append("bureau", filterBureau);
+          if (filterDate) qp.append("start_date", filterDate);
+          if (filterEndDate) qp.append("end_date", filterEndDate);
+
+          const resp = await fetch(`${apiBase}/cibil/leads?${qp.toString()}`, { headers });
+          if (!resp.ok) break;
+          const json = await resp.json();
+          const rows = Array.isArray(json) ? json : (json.data || []);
+          allFetched.push(...rows);
+          if (rows.length < batchSize) break;
+        }
+        if (allFetched.length > 0) {
+          exportRows = allFetched;
+        }
+      } catch (err) {
+        console.error("Failed to fetch all pages for export, falling back to current page:", err);
+      }
+    }
 
     // 1. Helper function for CRC32 calculation
     const makeCRCTable = () => {
@@ -857,11 +909,11 @@ export default function AdminPortal({ userId, userEmail, onToggleSidebar, onTogg
     };
 
     // 3. Split data
-    const under700 = cibilEnquiries.filter(enq => {
+    const under700 = exportRows.filter(enq => {
       const scoreVal = Number(enq.score);
       return isNaN(scoreVal) || scoreVal < 700;
     });
-    const above700 = cibilEnquiries.filter(enq => {
+    const above700 = exportRows.filter(enq => {
       const scoreVal = Number(enq.score);
       return !isNaN(scoreVal) && scoreVal >= 700;
     });
@@ -881,7 +933,7 @@ export default function AdminPortal({ userId, userEmail, onToggleSidebar, onTogg
     const maxLoanCounts: Record<string, number> = {};
     loanTypesConfig.forEach(cfg => {
       let maxCount = 0;
-      cibilEnquiries.forEach(enq => {
+      exportRows.forEach(enq => {
         const val = enq[cfg.key];
         if (val) {
           const count = val.split("; ").filter(Boolean).length;
@@ -1042,12 +1094,15 @@ ${sheetDataXml}
     <xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>
   </cellStyleXfs>
   <cellXfs count="3">
-    <xf numFmtId="0" fontId="0" fillId="0" borderId="1" applyBorder="1"/>
-    <xf numFmtId="0" fontId="1" fillId="2" borderId="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1">
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1"/>
+    <xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1">
       <alignment horizontal="center" vertical="center"/>
     </xf>
-    <xf numFmtId="0" fontId="0" fillId="0" borderId="1" applyBorder="1"/>
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1"/>
   </cellXfs>
+  <cellStyles count="1">
+    <cellStyle name="Normal" xfId="0" builtinId="0"/>
+  </cellStyles>
 </styleSheet>`;
 
     const sheet1Xml = generateWorksheetXml(under700);
@@ -1113,6 +1168,12 @@ ${sheetDataXml}
   };
 
   const fetchCibilEnquiries = async () => {
+    if (cibilFetchAbortRef.current) {
+      cibilFetchAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    cibilFetchAbortRef.current = controller;
+
     try {
       setCibilLoading(true);
       const apiBase = import.meta.env.VITE_API_BASE_URL || "/api/v1";
@@ -1140,9 +1201,13 @@ ${sheetDataXml}
       if (filterDate) queryParams.append("start_date", filterDate);
       if (filterEndDate) queryParams.append("end_date", filterEndDate);
 
-      const res = await fetch(`${apiBase}/cibil/leads?${queryParams.toString()}`, { headers });
+      const res = await fetch(`${apiBase}/cibil/leads?${queryParams.toString()}`, {
+        headers,
+        signal: controller.signal,
+      });
       if (res.ok) {
         const data = await res.json();
+        if (controller.signal.aborted) return;
         if (Array.isArray(data)) {
           setCibilEnquiries(data);
           setCibilTotal(data.length);
@@ -1151,10 +1216,13 @@ ${sheetDataXml}
           setCibilTotal(data.total || 0);
         }
       }
-    } catch (err) {
+    } catch (err: any) {
+      if (err?.name === "AbortError") return;
       console.error("Error loading CIBIL enquiries:", err);
     } finally {
-      setCibilLoading(false);
+      if (!controller.signal.aborted) {
+        setCibilLoading(false);
+      }
     }
   };
 
@@ -1599,6 +1667,48 @@ ${sheetDataXml}
     }
   };
 
+  const handleSaveCibilAllowedDepartments = async (depts: string[]) => {
+    try {
+      setCibilRolesSaving(true);
+      const res = await updateCibilFetchAccessRoles(depts, userId);
+      setCibilAllowedDepartments(res.allowed_departments || depts);
+      await loadEmployees(false);
+      await loadAdvisors(false);
+      dispatchUpdateEvent("finheal:advisors_update");
+      alert(
+        res.allowed_departments?.length
+          ? `CIBIL fetch access updated! Allowed roles: ${res.allowed_departments.join(", ")}`
+          : "CIBIL fetch access restricted for all roles."
+      );
+    } catch (err: any) {
+      console.error("Error updating CIBIL role access:", err);
+      alert(err.message || "Failed to update CIBIL role access.");
+    } finally {
+      setCibilRolesSaving(false);
+    }
+  };
+
+  const handleToggleEmployeeCibilFetch = async (emp: Advisor) => {
+    try {
+      const currentPerms = emp.permissions || [];
+      const hasPerm = currentPerms.includes("cibil_fetch");
+      const nextPerms = hasPerm
+        ? currentPerms.filter((p) => p !== "cibil_fetch")
+        : [...currentPerms, "cibil_fetch"];
+      await saveAdvisor({
+        ...emp,
+        f2FintechId: emp.f2FintechId || emp.id,
+        permissions: nextPerms,
+      });
+      await loadEmployees(false);
+      await loadAdvisors(false);
+      dispatchUpdateEvent("finheal:advisors_update");
+    } catch (err: any) {
+      console.error("Error toggling employee CIBIL permission:", err);
+      alert(err.message || "Failed to update CIBIL fetch permission.");
+    }
+  };
+
   // Load educational content from backend and synchronize local storage items
   useEffect(() => {
     let isMounted = true;
@@ -1702,6 +1812,15 @@ ${sheetDataXml}
     if (shouldLoadEmployees) {
       loadEmployees(true); // Initial load with spinner
       intervalIdEmployees = setInterval(() => loadEmployees(false), 300000); // Silent background updates
+      if (isAdmin && activeTab === "employees") {
+        getCibilFetchAccessRoles()
+          .then((res) => {
+            if (Array.isArray(res?.allowed_departments)) {
+              setCibilAllowedDepartments(res.allowed_departments);
+            }
+          })
+          .catch((err) => console.warn("Failed to load CIBIL fetch role access:", err));
+      }
     }
 
     const handleUpdate = () => {
@@ -1908,9 +2027,11 @@ ${sheetDataXml}
       fee: 899,
       testComment: "",
       testRating: 5,
-      department: "Founder's Office",
+      department: "Credit & Operations",
       isAdvisor: false,
-      permissions: ["cibil_fetch", "cibil_view", "cibil_view_all", "scheduled_calls", "lenders_edit", "education_edit"],
+      permissions: cibilAllowedDepartments.some((d) => d.toLowerCase() === "credit & operations")
+        ? ["cibil_fetch", "cibil_view", "cibil_view_all", "scheduled_calls", "lenders_edit", "education_edit"]
+        : ["cibil_view", "cibil_view_all", "scheduled_calls", "lenders_edit", "education_edit"],
       creditReportLimit: -1,
       creditReportTempLimit: "",
       creditReportTempMonth: ""
@@ -2931,6 +3052,7 @@ ${sheetDataXml}
                   { id: "appointments", label: "📅 Scheduled Calls" },
                   { id: "lenders", label: "🏦 Lenders Catalog" },
                   { id: "cibil-enquiries", label: "📋 CIBIL Enquiries" },
+                  { id: "cibil-logs", label: "📊 CIBIL Logs" },
                   { id: "employees", label: "👥 Employees Directory" },
                   { id: "trash", label: "🗑️ Trash Manager" }
                 ].map(t => (
@@ -3076,6 +3198,11 @@ ${sheetDataXml}
                 />
               )}
 
+              {/* TAB: CIBIL LOGS */}
+              {activeTab === "cibil-logs" && (
+                <CibilLogsTab userId={userId} />
+              )}
+
               {/* TAB: EMPLOYEES DIRECTORY */}
               {activeTab === "employees" && (
                 <EmployeeDirectory
@@ -3093,6 +3220,10 @@ ${sheetDataXml}
                     setRenameDeptModalOpen(true);
                   }}
                   onOpenTrash={() => setActiveTab("trash")}
+                  cibilAllowedDepartments={cibilAllowedDepartments}
+                  cibilRolesSaving={cibilRolesSaving}
+                  onSaveCibilAllowedDepartments={handleSaveCibilAllowedDepartments}
+                  onToggleEmployeeCibilFetch={handleToggleEmployeeCibilFetch}
                 />
               )}
 
